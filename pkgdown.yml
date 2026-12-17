@@ -1,0 +1,13 @@
+pandoc: 3.8.3
+pkgdown: 2.2.1
+pkgdown_sha: ~
+articles:
+  articles/gap-filling-validation: gap-filling-validation.html
+  articles/gridding: gridding.html
+  articles/quality-control: quality-control.html
+  reddTemp: reddTemp.html
+  articles/your-data: your-data.html
+last_built: 2026-12-17T14:11Z
+urls:
+  reference: https://rsnotivoli.github.io/reddTemp/reference
+  article: https://rsnotivoli.github.io/reddTemp/articles
