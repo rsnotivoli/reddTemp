@@ -1,0 +1,129 @@
+---
+title: "Using your own data"
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4,
+                      out.width = "100%", dpi = 110)
+```
+
+```{r setup, message = FALSE}
+library(reddTemp)
+options(reddTemp.verbose = FALSE)
+```
+
+## Input files
+
+`load_climate_data()` reads three text files (comma, semicolon or tab separated;
+the separator is detected):
+
+* **TMAX** and **TMIN**: one row per day, consecutive and without a date column, and
+  one column per station, named by its ID. Missing values are empty or `NA`.
+* **Station metadata**: one row per station with `ID`, `LON` and `LAT` (decimal
+  degrees, WGS84) and the covariates, for example `ALT` (m) and `DCOAST` (km).
+
+IDs are read as text, so leading zeros are kept. Only the stations present in the
+three files are used, in the same order in the matrices and in the metadata.
+
+To show the format we write the synthetic network to three files and read them
+back:
+
+```{r files}
+ex <- simulate_region_data(n_stations = 50, start = "2020-01-01", end = "2020-12-31")
+dir <- file.path(tempdir(), "my_network")
+dir.create(dir, showWarnings = FALSE)
+write.csv(ex$data$tmax, file.path(dir, "tmax.csv"), row.names = FALSE)
+write.csv(ex$data$tmin, file.path(dir, "tmin.csv"), row.names = FALSE)
+write.csv(ex$data$meta, file.path(dir, "stations.csv"), row.names = FALSE)
+
+readLines(file.path(dir, "tmax.csv"), n = 3)
+readLines(file.path(dir, "stations.csv"), n = 3)
+```
+
+```{r load}
+d <- load_climate_data(file.path(dir, "tmax.csv"), file.path(dir, "tmin.csv"),
+                       file.path(dir, "stations.csv"),
+                       start_date = "2020-01-01", end_date = "2020-12-31",
+                       covars = c("ALT", "LAT", "DCOAST"))
+d
+```
+
+If the data are already in R, `new_reddtemp_data()` builds the same object from the
+matrices and a data frame of metadata:
+
+```{r new, eval = FALSE}
+d <- new_reddtemp_data(tmax = my_tmax, tmin = my_tmin, meta = my_stations,
+                       dates = seq(as.Date("1950-01-01"), as.Date("2020-12-31"), "day"),
+                       covars = c("ALT", "LAT", "DCOAST"))
+```
+
+## Covariates
+
+The covariates must be known at every station (in the metadata) and at every cell of
+the grid (as raster layers with the same names). `ALT` is required. Typical choices
+are altitude, latitude, longitude and distance to the coast; other terrain variables
+(slope, aspect, topographic position, or principal components of several of them) can
+be added.
+
+A sketch of how to derive them from a digital elevation model with 'terra':
+
+```{r covars, eval = FALSE}
+library(terra)
+dem <- rast("dem.tif")                         # altitude (m), longitude/latitude grid
+names(dem) <- "ALT"
+lat <- init(dem, "y"); names(lat) <- "LAT"
+sea <- ifel(is.na(dem), 1, NA)                 # sea cells of the DEM
+dcoast <- distance(sea) / 1000; names(dcoast) <- "DCOAST"
+covars <- mask(c(dem, lat, dcoast), dem)
+
+# values at the stations
+st <- vect(stations, geom = c("LON", "LAT"), crs = "EPSG:4326")
+stations <- cbind(stations, extract(covars, st, ID = FALSE))
+```
+
+The grid must be in geographic coordinates (longitude and latitude); project it with
+`terra::project()` if needed. Stations that fall in `NA` cells (on the coast, for
+example) can take the values of the nearest valid cell.
+
+## A complete script
+
+```{r script, eval = FALSE}
+library(reddTemp)
+
+d <- load_climate_data("tmax.csv", "tmin.csv", "stations.csv",
+                       start_date = "1950-01-01", end_date = "2020-12-31",
+                       covars = c("ALT", "LAT", "DCOAST"))
+plot_data_availability(d, "TMAX", daily_threshold = 50)
+
+# 1. Quality control (calibrate alpha first if needed: calibrate_qc())
+qc <- quality_control(d, ncpu = 8)
+saveRDS(qc, "qc.rds")
+
+# 2. Gap filling, and independent reference values for validation
+rec <- gap_filling(qc, ncpu = 8)
+rec_cv <- gap_filling(qc, ncpu = 8, cv_folds = 10)
+saveRDS(rec, "rec.rds")
+calculate_validation_stats(qc, rec_cv)
+
+# 3. Grids
+covars <- terra::rast("covariates.tif")
+grid_temp(qc, rec, covars, out_dir = "grids", ncpu = 8)
+```
+
+## Large networks
+
+The computational core is written in C++ and runs in parallel with `ncpu` threads
+('OpenMP'; on systems without it the results are the same on one thread). Some
+practical points for networks of thousands of stations and decades of data:
+
+* **Memory.** Every matrix has one row per day and one column per station: 5 000
+  stations over 80 years take about 1.2 GB per matrix in double precision, and the
+  functions keep several of them. Save each step with `saveRDS()` and remove what is
+  no longer needed before the next one.
+* **Threads.** `quality_control()` and `gap_filling()` scale well with `ncpu`.
+  `grid_temp()` processes pixels in chunks of `chunk_size`; more threads and larger
+  chunks are faster but use more memory.
+* **Grids.** `grid_temp()` writes one file per variable and year. If a run stops, it
+  can be resumed with `years` without changing the result. Check that the output disk
+  has room for every year (the space needed is reported after the first year).
+* **Messages.** Set `options(reddTemp.verbose = FALSE)` to silence progress messages.

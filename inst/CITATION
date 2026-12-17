@@ -1,0 +1,29 @@
+bibentry(
+  bibtype = "Manual",
+  title = "{reddTemp}: Reconstruction of Daily Data of Temperature",
+  author = person("Roberto", "Serrano-Notivoli",
+                  comment = c(ORCID = "0000-0001-7663-1202")),
+  year = "2026",
+  note = paste("R package version", meta$Version),
+  url = "https://github.com/rsnotivoli/reddTemp",
+  textVersion = paste0("Serrano-Notivoli, R. (2026). reddTemp: Reconstruction of Daily ",
+                       "Data of Temperature. R package version ", meta$Version, ". ",
+                       "https://github.com/rsnotivoli/reddTemp")
+)
+
+bibentry(
+  bibtype = "Article",
+  title = "{STEAD}: a high-resolution daily gridded temperature dataset for {Spain}",
+  author = c(person("Roberto", "Serrano-Notivoli"), person("Santiago", "Beguer\u00eda"),
+             person("Mart\u00edn", "de Luis")),
+  journal = "Earth System Science Data",
+  year = "2019",
+  volume = "11",
+  number = "3",
+  pages = "1171--1188",
+  doi = "10.5194/essd-11-1171-2019",
+  textVersion = paste0("Serrano-Notivoli, R., Beguer\u00eda, S. and de Luis, M. (2019). ",
+                       "STEAD: a high-resolution daily gridded temperature dataset for Spain. ",
+                       "Earth System Science Data, 11, 1171-1188. ",
+                       "https://doi.org/10.5194/essd-11-1171-2019")
+)

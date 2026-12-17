@@ -1,0 +1,30 @@
+Package: reddTemp
+Type: Package
+Title: Reconstruction of Daily Data of Temperature
+Version: 1.0.0
+Authors@R: person("Roberto", "Serrano-Notivoli", role = c("aut", "cre"),
+    email = "roberto.serrano@unizar.es",
+    comment = c(ORCID = "0000-0001-7663-1202"))
+Description: Quality control, gap filling and gridding of daily maximum and
+    minimum temperature series. Quality control combines range, consistency and
+    flat-line checks with a spatial check against reference values estimated from
+    neighbouring stations. Gaps are filled with daily reference values from local
+    regressions anchored to smooth monthly climatologies, and daily grids are built
+    on a covariate raster. The method is that of the STEAD dataset
+    (Serrano-Notivoli et al., 2019, <doi:10.5194/essd-11-1171-2019>). The
+    computational core is written in C++ with optional 'OpenMP' parallelism.
+License: GPL (>= 3)
+Encoding: UTF-8
+Depends: R (>= 4.0.0)
+Imports: data.table, FNN, ggplot2 (>= 3.4.0), graphics, grDevices, lme4,
+        Rcpp, scales, stats, utils
+LinkingTo: Rcpp
+Suggests: KernSmooth, knitr, ncdf4, patchwork, rmarkdown, terra,
+        testthat (>= 3.0.0)
+VignetteBuilder: knitr
+URL: https://github.com/rsnotivoli/reddTemp,
+    https://rsnotivoli.github.io/reddTemp/
+BugReports: https://github.com/rsnotivoli/reddTemp/issues
+Config/testthat/edition: 3
+RoxygenNote: 7.3.1
+NeedsCompilation: yes

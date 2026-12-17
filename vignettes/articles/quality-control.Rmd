@@ -1,0 +1,167 @@
+---
+title: "Quality control"
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7.5, fig.height = 4.5,
+                      out.width = "100%", dpi = 110)
+```
+
+```{r setup, message = FALSE}
+library(reddTemp)
+library(ggplot2)
+options(reddTemp.verbose = FALSE)
+```
+
+`quality_control()` works in two stages. A **basic control** removes values that are
+impossible on their own, and a **deep control** compares every observation with a
+reference value estimated from the neighbouring stations, which finds values that
+are possible but wrong. The observations that pass are returned unchanged.
+
+## Example data with known errors
+
+We use the synthetic region of `simulate_region_data()` (two years, 100 stations) and
+add three kinds of errors whose positions we keep, to check later what the control
+finds:
+
+* gross errors of 2 to 15 °C on single days;
+* a whole month of one station that holds the data of the same month of the previous
+  year (a typical archiving error);
+* a month in which TMAX and TMIN are recorded in the wrong columns on a few days.
+
+```{r data}
+ex <- simulate_region_data(n_stations = 100, start = "2019-01-01", end = "2020-12-31",
+                           seed = 2)
+d <- ex$data
+truth <- attr(d, "truth")
+
+set.seed(3)
+obs <- which(!is.na(d$tmax))
+gross <- sample(obs, 120)
+size <- runif(120, 2, 15)
+d$tmax[gross] <- round(d$tmax[gross] + sample(c(-1, 1), 120, TRUE) * size, 1)
+
+# June 2020 of station 7 holds the data of June 2019
+jun <- which(format(d$dates, "%Y-%m") == "2020-06")
+d$tmax[jun, 7] <- d$tmax[jun - 366, 7]
+d$tmin[jun, 7] <- d$tmin[jun - 366, 7]
+
+# TMAX and TMIN swapped on five days
+sw <- which(format(d$dates, "%Y-%m") == "2019-11")[1:5]
+tmp <- d$tmax[sw, 12]; d$tmax[sw, 12] <- d$tmin[sw, 12]; d$tmin[sw, 12] <- tmp
+```
+
+## Running the control
+
+```{r qc}
+qc <- quality_control(d, n_neibs = 15, alpha = 5e-6)
+qc_summary_stats(qc, verbose = FALSE)
+```
+
+### Basic control
+
+The basic control removes values outside physical limits (by default -30 to 50 °C
+for TMAX and -35 to 40 °C for TMIN), months with fewer than `minvals` days and
+flat lines (months with zero variance or with TMAX equal to TMIN every day). Days
+with TMAX lower than TMIN are swapped, as in STEAD; `swap_incoherent = FALSE` removes
+them instead. These options are passed through `...`:
+
+```{r basic, eval = FALSE}
+quality_control(d, tmax_range = c(-25, 48), tmin_range = c(-30, 35), minvals = 10,
+                swap_incoherent = FALSE)
+```
+
+The swapped days of station 12 are already corrected:
+
+```{r swapped}
+cbind(tmax = qc$tmax[sw, 12], tmin = qc$tmin[sw, 12])
+```
+
+### Deep control
+
+For each station and day, a reference value is predicted from the `n_neibs` nearest
+stations with data that day and the covariates. Three checks follow:
+
+1. **Correlation by station-month.** The correlation between a station's
+   observations and its reference values is compared with that of its neighbours.
+   A month whose correlation is not significant and much lower than that of its
+   neighbours (for example, data that belong to another year) is removed
+   (`Flag = 2`).
+2. **Daily anomalies, iterated.** The difference between observation and reference is
+   expressed as a temporal anomaly `Zt` (against the other days of the same
+   station-month) and a spatial anomaly `Zs` (against the neighbours that day). A
+   value is removed (`Flag = 1`) when the mean of both exceeds a threshold given by
+   `alpha`. References are then recomputed and the check repeated until nothing else
+   is removed.
+3. **Final correlation check**, with the cleaned data.
+
+Every value removed by the deep control is listed in `qc$removed`:
+
+```{r removed}
+head(qc$removed[order(-abs(Value - Pred))])
+```
+
+## What was found
+
+Because we know where the errors are, we can measure the detection rate by error size
+and the proportion of good values that were removed.
+
+```{r detection}
+removed <- is.na(qc$tmax) & !is.na(d$tmax)
+det <- tapply(removed[gross], cut(size, c(2, 4, 6, 10, 15)), mean)
+round(100 * det)                       # % of errors detected, by size (°C)
+
+cell <- function(rows, col) rows + (col - 1) * nrow(d$tmax)
+good <- setdiff(obs, c(gross, cell(jun, 7), cell(sw, 12)))
+round(100 * mean(removed[good]), 3)    # % of good values removed
+mean(is.na(qc$tmax[jun, 7]))           # share of the misplaced month removed
+```
+
+Errors of a few degrees are often within the normal local variability and cannot be
+told apart from it; errors larger than about 6 °C are almost always found, the
+misplaced month is removed by the correlation check, and the rate of good values
+removed is very low.
+
+## Diagnostic plots
+
+`qc_plot_diagnostics()` returns a list of plots. `removed_summary` shows, for TMAX
+(top) and TMIN (bottom), the removed values, their difference from the reference
+values, and their temporal and spatial anomalies. Gross errors appear far from zero
+in both anomalies; plausible extremes that were removed would lie close to the
+diagonal and near the threshold.
+
+```{r diag, fig.height = 4.6}
+p <- qc_plot_diagnostics(d, qc)
+p$removed_summary
+```
+
+```{r diag2, fig.height = 3.4}
+p$hist_reasons
+```
+
+## Choosing the threshold
+
+The threshold of the daily check is `qnorm(1 - alpha)` interquartile ranges when
+TMAX and TMIN were both observed that day, and `qnorm(1 - alpha / 5)` when only one
+was. The default `alpha = 5e-6` is that of STEAD. Dense networks with little local
+variability tolerate higher values (more detection), sparse or noisy networks need
+lower ones.
+
+`calibrate_qc()` repeats the control on a copy of your data with injected errors
+and reports, for each `alpha`, the percentage of untouched values removed and the
+detection rate by error size. Use `years` to calibrate on part of a long period.
+
+```{r calibrate}
+cal <- calibrate_qc(ex$data, alphas = c(1e-4, 1e-5, 5e-6, 1e-6, 1e-7), years = 2020)
+cal[, .(alpha, removed_untouched_pct, det_2_4, det_4_6, det_6_10, det_10_15)]
+```
+
+`removed_untouched_pct` is an upper bound of the false-positive rate, because real
+data already contain errors that the control rightly removes.
+
+## An alternative correlation check
+
+`cor_method = "fisher"` replaces the correlation check of STEAD by a test on
+day-to-day anomalies with the Fisher transform and a prediction interval against the
+neighbours. It is stricter with months that have a weak but real signal and can be
+compared on your data with `calibrate_qc(..., cor_method = "fisher")`.

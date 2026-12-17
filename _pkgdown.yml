@@ -1,0 +1,65 @@
+url: https://rsnotivoli.github.io/reddTemp/
+
+template:
+  bootstrap: 5
+  bslib:
+    primary: "#9B2335"
+    navbar-bg: "#FFFFFF"
+
+home:
+  title: "reddTemp: Reconstruction of Daily Data of Temperature"
+  description: >
+    Quality control, gap filling and gridding of daily maximum and minimum
+    temperature series.
+
+navbar:
+  structure:
+    left: [intro, reference, articles, news]
+    right: [search, github]
+
+articles:
+- title: Tutorial
+  navbar: ~
+  contents:
+  - reddTemp
+- title: Step by step
+  navbar: Step by step
+  contents:
+  - articles/quality-control
+  - articles/gap-filling-validation
+  - articles/gridding
+  - articles/your-data
+
+reference:
+- title: Data
+  desc: Read, build or simulate the input data.
+  contents:
+  - load_climate_data
+  - new_reddtemp_data
+  - simulate_region_data
+  - simulate_climate_data
+- title: Quality control
+  contents:
+  - quality_control
+  - calibrate_qc
+  - qc_summary_stats
+  - qc_plot_diagnostics
+  - homogenize_observations
+- title: Gap filling and validation
+  contents:
+  - gap_filling
+  - calculate_validation_stats
+  - plot_correlation_histograms
+  - plot_validation_smoothScatter
+- title: Gridding
+  contents:
+  - grid_temp
+- title: Data availability
+  contents:
+  - plot_data_availability
+- title: Package
+  contents:
+  - reddTemp-package
+
+news:
+  releases: []

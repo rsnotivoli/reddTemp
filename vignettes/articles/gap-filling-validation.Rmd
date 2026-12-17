@@ -1,0 +1,155 @@
+---
+title: "Gap filling and validation"
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7.5, fig.height = 4,
+                      out.width = "100%", dpi = 110)
+```
+
+```{r setup, message = FALSE}
+library(reddTemp)
+library(ggplot2)
+options(reddTemp.verbose = FALSE)
+
+ex <- simulate_region_data(n_stations = 100, start = "2019-01-01", end = "2020-12-31",
+                           seed = 2)
+d <- ex$data
+truth <- attr(d, "truth")
+qc <- quality_control(d)
+```
+
+## Reference values
+
+`gap_filling()` computes a **reference value** (RV) for every station and day, in three
+steps:
+
+1. **Monthly references.** A mixed model of the whole network (covariates and a
+   random year effect) gives a first estimate of each station's monthly mean and
+   standard deviation. A local regression on the nearest stations refines it, using
+   the station's own monthly statistics when that month has data.
+2. **Daily values.** For each day, a linear regression on the covariates of the
+   `n_neibs` nearest stations with data predicts the station's value. The station's
+   smooth daily climatology is added as a pseudo-observation, which keeps the
+   regression from extrapolating when the neighbours do not represent the station.
+3. **Rescaling.** The daily predictions are rescaled to the mean and variability of
+   the monthly references, with smooth daily curves, so there are no steps between
+   months. With `station_offset = TRUE` the station's own mean difference from its
+   references is added, which keeps local features (a cold valley, a sheltered
+   site) in the filled values.
+
+The output keeps the observations and fills the gaps with the RVs (`rec_tmax`,
+`rec_tmin`), and also returns the RVs for every day (`rv_tmax`, `rv_tmin`) and the
+residual standard error of each daily regression (`unc_tmax`, `unc_tmin`).
+
+```{r gapfill}
+rec <- gap_filling(qc, n_neibs = 15)
+rec
+```
+
+## Filled series
+
+With synthetic data we can compare the filled values with the truth. Below, a station
+that started late: before its first observation the series is entirely
+reconstructed.
+
+```{r series, fig.height = 3.4}
+j <- which.max(colSums(is.na(qc$tmax)))
+per <- d$dates >= as.Date("2019-06-01") & d$dates <= as.Date("2019-09-30")
+df <- data.frame(date = d$dates[per],
+                 Truth = truth$tmax[per, j],
+                 Reconstructed = rec$rec_tmax[per, j],
+                 Observed = qc$tmax[per, j])
+ggplot(df, aes(date)) +
+  geom_line(aes(y = Truth, colour = "Truth"), linewidth = 0.4) +
+  geom_line(aes(y = Reconstructed, colour = "Reconstructed"), linewidth = 0.4) +
+  geom_point(aes(y = Observed, colour = "Observed"), size = 0.6, na.rm = TRUE) +
+  scale_colour_manual(values = c(Truth = "grey60", Reconstructed = "#B2182B",
+                                 Observed = "black"), name = NULL) +
+  labs(x = NULL, y = "TMAX (°C)", title = paste("Station", colnames(qc$tmax)[j])) +
+  theme_bw(base_size = 10) + theme(legend.position = "bottom")
+```
+
+Errors of the filled days:
+
+```{r errors}
+gaps <- is.na(qc$tmax) & !is.na(rec$rec_tmax)
+err <- rec$rec_tmax[gaps] - truth$tmax[gaps]
+c(RMSE = sqrt(mean(err^2)), bias = mean(err))
+```
+
+## Independent validation
+
+The RVs above are good for filling gaps but not for validation: the monthly reference
+of a station uses its own data. With `cv_folds = 10` the stations are split into ten
+groups and the references of each group are computed without its stations, so the RV
+of a station never uses its own observations. This measures the worst case, a location
+without any data, which is the situation of a grid cell.
+
+```{r cv}
+rec_cv <- gap_filling(qc, cv_folds = 10)
+val <- calculate_validation_stats(qc, rec_cv)
+```
+
+`calculate_validation_stats()` returns two tables. The monthly table compares the
+monthly means of observations and RVs (MAE, mean error, ratio of means and of standard
+deviations, and correlation):
+
+```{r monthly}
+val$monthly_stats
+```
+
+The altitude table groups the daily values by altitude band:
+
+```{r altitude}
+val$altitude_stats
+```
+
+### Plots
+
+The distribution of the monthly correlations between observations and RVs:
+
+```{r corr, fig.height = 3.2}
+plot_correlation_histograms(qc, rec_cv)
+```
+
+Station statistics from the observations against the same statistics from the RVs
+(mean, 95th percentile of TMAX and 5th percentile of TMIN):
+
+```{r scatter, fig.width = 6.5, fig.height = 6.5, out.width = "80%"}
+v <- plot_validation_smoothScatter(qc, rec_cv)
+```
+
+## Hiding data
+
+A stricter test hides observations that are known and checks how well they are
+recovered. Here we hide 10 % of the station-months, fill them, and compare.
+
+```{r hide}
+set.seed(5)
+ym <- format(qc$dates, "%Y-%m")
+hidden <- qc
+hide_cells <- integer(0)
+for (j in seq_len(ncol(qc$tmax))) {
+  months <- unique(ym[!is.na(qc$tmax[, j])])
+  for (m in sample(months, round(0.1 * length(months)))) {
+    rows <- which(ym == m & !is.na(qc$tmax[, j]))
+    hide_cells <- c(hide_cells, rows + (j - 1) * nrow(qc$tmax))
+  }
+}
+hidden$tmax[hide_cells] <- NA
+hidden$tmin[hide_cells] <- NA
+rec_h <- gap_filling(hidden)
+e <- rec_h$rec_tmax[hide_cells] - qc$tmax[hide_cells]
+c(RMSE = sqrt(mean(e^2, na.rm = TRUE)), bias = mean(e, na.rm = TRUE))
+```
+
+## Options
+
+* `n_neibs`: neighbours used in each daily regression (15 by default). More neighbours
+  give smoother estimates; fewer follow local detail but are noisier.
+* `min_neibs`: minimum number of neighbours with data for a daily value (5).
+* `min_days_month`: minimum days for a station-month to enter the monthly references
+  (20).
+* `station_offset`: add the station's own mean difference from its references (`TRUE`).
+* `ncpu`: number of threads of the C++ core.

@@ -1,0 +1,170 @@
+---
+title: "Getting started with reddTemp"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with reddTemp}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4.5,
+                      out.width = "100%", dpi = 96)
+has_terra <- requireNamespace("terra", quietly = TRUE) &&
+  requireNamespace("ncdf4", quietly = TRUE)
+has_pw <- requireNamespace("patchwork", quietly = TRUE)
+```
+
+'reddTemp' turns the daily maximum (TMAX) and minimum (TMIN) temperatures of a
+network of stations into complete, quality-controlled series and into daily grids
+with their uncertainty. The method is that of the STEAD dataset
+(Serrano-Notivoli et al., 2019). This vignette runs the whole workflow on a small
+synthetic region that anyone can reproduce:
+
+1. `quality_control()` removes suspicious values;
+2. `gap_filling()` completes the series and gives a reference value for every day;
+3. `gap_filling(cv_folds = 10)` and the validation functions measure the errors;
+4. `grid_temp()` builds the daily grids.
+
+```{r setup}
+library(reddTemp)
+options(reddTemp.verbose = FALSE)   # no progress messages in this vignette
+```
+
+## A synthetic region
+
+`simulate_region_data()` creates a region with mountains, a plateau, a valley and a
+coastline, a network of stations with one year of daily data, and the covariate
+raster used later for gridding: altitude (`ALT`), latitude (`LAT`) and distance to the
+coast (`DCOAST`). Some stations start late and about 5 % of the days are missing.
+
+```{r data}
+ex <- simulate_region_data(n_stations = 80, start = "2020-01-01", end = "2020-12-31",
+                           res = 0.03, late_start = 0.25, seed = 1)
+d <- ex$data
+d
+head(d$meta)
+```
+
+The object is a list with the matrices `tmax` and `tmin` (days in rows, stations in
+columns), the station metadata `meta`, the `dates` and the names of the covariates
+`covars`. Your own files are read into the same structure with
+`load_climate_data()` (see the article *Using your own data* on the package
+website).
+
+```{r map-stations, eval = has_terra, fig.height = 4.6}
+terra::plot(ex$covars[["ALT"]], main = "Altitude (m) and stations",
+            col = grDevices::terrain.colors(50))
+points(d$meta$LON, d$meta$LAT, pch = 21, bg = "white", cex = 0.8)
+```
+
+```{r availability, eval = has_pw, fig.height = 5.5}
+plot_data_availability(d, "TMAX", by = "month", daily_threshold = 70)
+```
+
+## Quality control
+
+Real series contain errors. We add a few gross errors (4 to 12 °C) to see whether the
+quality control finds them.
+
+```{r errors}
+set.seed(10)
+obs <- which(!is.na(d$tmax))
+bad <- sample(obs, 25)
+d_err <- d
+d_err$tmax[bad] <- round(d_err$tmax[bad] +
+                          sample(c(-1, 1), 25, replace = TRUE) * runif(25, 4, 12), 1)
+```
+
+```{r qc}
+qc <- quality_control(d_err)
+qc_summary_stats(qc, verbose = FALSE)
+```
+
+Every value removed by the deep control is listed in `qc$removed`, with its reference
+value, its temporal (`Zt`) and spatial (`Zs`) anomalies and the reason (`Flag`).
+
+```{r removed}
+head(qc$removed)
+found <- sum(is.na(qc$tmax[bad]))
+cat(found, "of the 25 injected errors were removed\n")
+```
+
+```{r qc-plot, eval = has_pw, fig.height = 4.6}
+plots <- qc_plot_diagnostics(d_err, qc)
+plots$removed_summary
+```
+
+## Gap filling
+
+`gap_filling()` estimates a reference value for every station and day from the
+nearest stations with data and the covariates, and uses it to fill the gaps. The
+observations themselves are kept.
+
+```{r gapfill}
+rec <- gap_filling(qc)
+rec
+```
+
+Because the data are synthetic, the true values of the missing days are known:
+
+```{r truth}
+truth <- attr(d, "truth")
+gaps <- is.na(qc$tmax)
+sqrt(mean((rec$rec_tmax[gaps] - truth$tmax[gaps])^2, na.rm = TRUE))   # RMSE (°C)
+```
+
+## Validation
+
+For an honest validation the reference value of a station must not use its own
+data. With `cv_folds = 10` the stations are split into ten groups and each group is
+estimated from the others.
+
+```{r cv}
+rec_cv <- gap_filling(qc, cv_folds = 10)
+val <- calculate_validation_stats(qc, rec_cv)
+val$monthly_stats
+```
+
+```{r smooth, eval = requireNamespace("KernSmooth", quietly = TRUE), fig.height = 6.5, fig.width = 6.5, out.width = "80%"}
+plot_validation_smoothScatter(qc, rec_cv)
+```
+
+## Daily grids
+
+`grid_temp()` writes, for each variable and year, one NetCDF file with the daily
+values and another with their uncertainty. The covariate raster must have one layer
+per covariate, with the same names as in the station metadata.
+
+```{r grid, eval = has_terra}
+out <- file.path(tempdir(), "grids")
+files <- grid_temp(qc, rec, ex$covars, out_dir = out)
+basename(files)
+```
+
+```{r grid-maps, eval = has_terra, fig.height = 3.6}
+tx <- terra::rast(file.path(out, "TMAX_MEAN_2020.nc"))
+ux <- terra::rast(file.path(out, "TMAX_UNC_2020.nc"))
+day <- which(terra::time(tx) == as.Date("2020-07-15"))
+op <- par(mfrow = c(1, 2))
+terra::plot(tx[[day]], main = "TMAX, 15 July 2020 (°C)",
+            col = rev(grDevices::hcl.colors(50, "RdYlBu")))
+terra::plot(ux[[day]], main = "Uncertainty (°C)", col = grDevices::hcl.colors(50, "YlOrRd", rev = TRUE))
+par(op)
+```
+
+## Where next
+
+The articles on the package website describe each step in more detail:
+
+* *Quality control*: the checks, their thresholds and how to calibrate them;
+* *Gap filling and validation*: reference values, cross-validation and error
+  statistics;
+* *Gridding*: methods, uncertainty, reading and mapping the NetCDF files;
+* *Using your own data*: input files, covariates and settings for large networks.
+
+## Reference
+
+Serrano-Notivoli, R., Beguería, S. and de Luis, M. (2019). STEAD: a high-resolution
+daily gridded temperature dataset for Spain. *Earth System Science Data*, 11,
+1171-1188. <https://doi.org/10.5194/essd-11-1171-2019>
